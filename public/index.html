@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Izanagi Kanban</title>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body>
+    <div
+      style="
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        max-width: 900px;
+        margin: 0 auto;
+      "
+    >
+      <h1>Izanagi Task Board</h1>
+      <button onclick="openTemplateModal()">テンプレート管理</button>
+    </div>
+
+    <div class="input-group">
+      <input
+        type="text"
+        id="newTaskTitle"
+        placeholder="新しいタスクを入力..."
+      />
+      <br />
+      <select id="templateSelector" onchange="applyTemplate()">
+        <option value="">テンプレートを選択...</option>
+      </select>
+      <br />
+      <input
+        type="date"
+        id="newTaskDueDate"
+        style="width: 150px; margin-right: 10px"
+      />
+      <select id="newTaskPriority" style="width: 100px">
+        <option value="Medium">優先度: 中</option>
+        <option value="High">優先度: 高</option>
+        <option value="Low">優先度: 低</option>
+      </select>
+      <br />
+      <textarea
+        id="newTaskDescription"
+        placeholder="タスクの詳細 (Markdown対応)"
+      ></textarea>
+      <br />
+      <button onclick="addTask()">追加</button>
+    </div>
+
+    <div class="board">
+      <div class="column" id="col-TODO">
+        <h2>TODO</h2>
+        <div class="task-list" id="list-TODO"></div>
+      </div>
+      <div class="column" id="col-DOING">
+        <h2>DOING</h2>
+        <div class="task-list" id="list-DOING"></div>
+      </div>
+      <div class="column" id="col-DONE">
+        <h2>DONE</h2>
+        <div class="task-list" id="list-DONE"></div>
+      </div>
+    </div>
+
+    <!-- Modal -->
+    <div id="taskModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="modalTitle"></h2>
+          <button class="modal-close-btn" onclick="closeModal()">
+            &times;
+          </button>
+        </div>
+        <div class="modal-content">
+          <div id="modalDescriptionView" class="rendered-markdown"></div>
+          <div id="modalDescriptionEdit" style="display: none">
+            <textarea
+              id="modalDescriptionTextarea"
+              style="height: 200px"
+            ></textarea>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="modalEditBtn" onclick="toggleEditMode(true)">編集</button>
+          <button id="modalSaveBtn" style="display: none" onclick="saveTask()">
+            保存
+          </button>
+          <button
+            id="modalCancelBtn"
+            style="display: none"
+            onclick="toggleEditMode(false)"
+          >
+            キャンセル
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Template Management Modal -->
+    <div id="templateModal" class="modal-backdrop">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>テンプレート管理</h2>
+          <button class="modal-close-btn" onclick="closeTemplateModal()">
+            &times;
+          </button>
+        </div>
+        <div class="modal-content">
+          <div id="templateList"></div>
+          <hr />
+          <h3>新規/編集</h3>
+          <input type="hidden" id="templateId" />
+          <input
+            type="text"
+            id="templateName"
+            placeholder="テンプレート名"
+            style="width: 95%"
+          />
+          <textarea
+            id="templateContent"
+            placeholder="テンプレート内容"
+            style="height: 150px"
+          ></textarea>
+        </div>
+        <div class="modal-actions">
+          <button onclick="saveTemplate()">保存</button>
+          <button onclick="clearTemplateForm()">クリア</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const API_URL = "/api/tasks";
+      const TEMPLATE_API_URL = "/api/templates";
+      let currentEditingTask = null;
+      let templates = [];
+
+      async function fetchTasks() {
+        const res = await fetch(API_URL);
+        const tasks = await res.json();
+        renderTasks(tasks);
+      }
+
+      async function fetchTemplates() {
+        const res = await fetch(TEMPLATE_API_URL);
+        templates = await res.json();
+        renderTemplates();
+        loadTemplateSelector();
+      }
+
+      function renderTasks(tasks) {
+        document.getElementById("list-TODO").innerHTML = "";
+        document.getElementById("list-DOING").innerHTML = "";
+        document.getElementById("list-DONE").innerHTML = "";
+
+        tasks.forEach((task) => {
+          const card = document.createElement("div");
+          card.className = "task-card";
+          card.classList.add(`priority-${task.priority}`);
+
+          if (task.due_date) {
+            const dueDate = new Date(task.due_date);
+            const today = new Date();
+            today.setHours(0, 0, 0, 0); // Ignore time part
+            const diffTime = dueDate.getTime() - today.getTime();
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+            if (diffDays < 0) {
+              card.classList.add("overdue");
+            } else if (diffDays <= 3) {
+              card.classList.add("due-soon");
+            }
+          }
+
+          card.setAttribute("onclick", `openModal(${JSON.stringify(task)})`);
+          card.innerHTML = `
+                    <div><strong>${task.title}</strong></div>
+                    <div class="task-meta">
+                      <span>${task.priority}</span>
+                      <span>${task.due_date || ""}</span>
+                    </div>
+                    <div class="task-actions" onclick="event.stopPropagation()">
+                        ${getNavButtons(task)}
+                        <button class="delete-btn" onclick="deleteTask(${task.id})">削除</button>
+                    </div>
+                `;
+          document.getElementById(`list-${task.status}`).appendChild(card);
+        });
+      }
+
+      function getNavButtons(task) {
+        let html = "";
+        if (task.status === "TODO")
+          html += `<button onclick="updateStatus(${task.id}, 'DOING')">→ 進行中</button>`;
+        if (task.status === "DOING") {
+          html += `<button onclick="updateStatus(${task.id}, 'TODO')">← 戻す</button>`;
+          html += `<button onclick="updateStatus(${task.id}, 'DONE')">完了 →</button>`;
+        }
+        if (task.status === "DONE")
+          html += `<button onclick="updateStatus(${task.id}, 'DOING')">← 戻す</button>`;
+        return html;
+      }
+
+      async function addTask() {
+        const input = document.getElementById("newTaskTitle");
+        const title = input.value.trim();
+        if (!title) return;
+
+        const description = document
+          .getElementById("newTaskDescription")
+          .value.trim();
+
+        const dueDate = document.getElementById("newTaskDueDate").value;
+        const priority = document.getElementById("newTaskPriority").value;
+
+        await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title,
+            description,
+            due_date: dueDate || null,
+            priority: priority,
+          }),
+        });
+        input.value = "";
+        document.getElementById("newTaskDescription").value = "";
+        fetchTasks();
+      }
+
+      async function updateStatus(id, status) {
+        await fetch(`${API_URL}/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+        });
+        fetchTasks();
+      }
+
+      async function deleteTask(id) {
+        if (!confirm("削除しますか？")) return;
+        await fetch(`${API_URL}/${id}`, { method: "DELETE" });
+        fetchTasks();
+      }
+
+      // --- Modal Logic ---
+      function openModal(task) {
+        currentEditingTask = task;
+        document.getElementById("modalTitle").textContent = task.title;
+        // TODO: Add due date and priority to modal for editing
+        const descriptionView = document.getElementById("modalDescriptionView");
+        descriptionView.innerHTML = marked.parse(
+          task.description || "詳細はありません。",
+        );
+        document.getElementById("taskModal").style.display = "flex";
+        toggleEditMode(false); // Ensure view mode on open
+      }
+
+      function closeModal() {
+        document.getElementById("taskModal").style.display = "none";
+        currentEditingTask = null;
+      }
+
+      function toggleEditMode(isEditing) {
+        document.getElementById("modalDescriptionView").style.display =
+          isEditing ? "none" : "block";
+        document.getElementById("modalDescriptionEdit").style.display =
+          isEditing ? "block" : "none";
+        document.getElementById("modalEditBtn").style.display = isEditing
+          ? "none"
+          : "block";
+        document.getElementById("modalSaveBtn").style.display = isEditing
+          ? "block"
+          : "none";
+        document.getElementById("modalCancelBtn").style.display = isEditing
+          ? "block"
+          : "none";
+
+        if (isEditing) {
+          // Set current description to textarea
+          document.getElementById("modalDescriptionTextarea").value =
+            currentEditingTask.description;
+        }
+      }
+
+      async function saveTask() {
+        const newDescription = document.getElementById(
+          "modalDescriptionTextarea",
+        ).value;
+
+        // TODO: Get updated due date and priority from modal inputs
+        const updateData = { description: newDescription };
+
+        await fetch(`${API_URL}/${currentEditingTask.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updateData),
+        });
+
+        closeModal();
+        fetchTasks();
+      }
+
+      // --- Template Logic ---
+      function openTemplateModal() {
+        document.getElementById("templateModal").style.display = "flex";
+        clearTemplateForm();
+      }
+
+      function closeTemplateModal() {
+        document.getElementById("templateModal").style.display = "none";
+      }
+
+      function renderTemplates() {
+        const list = document.getElementById("templateList");
+        list.innerHTML = "";
+        templates.forEach((t) => {
+          const item = document.createElement("div");
+          item.className = "template-list-item";
+          item.innerHTML = `
+            <span>${t.name}</span>
+            <div>
+              <button onclick="editTemplate(${t.id}, '${t.name}', \`${t.content}\`)">編集</button>
+              <button class="delete-btn" onclick="deleteTemplate(${t.id})">削除</button>
+            </div>
+          `;
+          list.appendChild(item);
+        });
+      }
+
+      function loadTemplateSelector() {
+        const selector = document.getElementById("templateSelector");
+        // Clear existing options except the first one
+        while (selector.options.length > 1) {
+          selector.remove(1);
+        }
+        templates.forEach((template, index) => {
+          const option = document.createElement("option");
+          option.value = template.content;
+          option.textContent = template.name;
+          selector.appendChild(option);
+        });
+      }
+
+      function applyTemplate() {
+        const selector = document.getElementById("templateSelector");
+        const descriptionTextarea =
+          document.getElementById("newTaskDescription");
+        if (selector.value) {
+          descriptionTextarea.value = selector.value;
+        }
+      }
+
+      function editTemplate(id, name, content) {
+        document.getElementById("templateId").value = id;
+        document.getElementById("templateName").value = name;
+        document.getElementById("templateContent").value = content;
+      }
+
+      function clearTemplateForm() {
+        document.getElementById("templateId").value = "";
+        document.getElementById("templateName").value = "";
+        document.getElementById("templateContent").value = "";
+      }
+
+      async function saveTemplate() {
+        const id = document.getElementById("templateId").value;
+        const name = document.getElementById("templateName").value;
+        const content = document.getElementById("templateContent").value;
+        if (!name || !content) return alert("名前と内容は必須です");
+
+        const url = id ? `${TEMPLATE_API_URL}/${id}` : TEMPLATE_API_URL;
+        const method = id ? "PUT" : "POST";
+
+        await fetch(url, {
+          method: method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, content }),
+        });
+
+        fetchTemplates();
+        clearTemplateForm();
+      }
+
+      async function deleteTemplate(id) {
+        if (!confirm("このテンプレートを削除しますか？")) return;
+        await fetch(`${TEMPLATE_API_URL}/${id}`, { method: "DELETE" });
+        fetchTemplates();
+      }
+
+      // Close modal if backdrop is clicked
+      window.onclick = function (event) {
+        const modal = document.getElementById("taskModal");
+        if (event.target == modal) {
+          closeModal();
+        }
+        const templateModal = document.getElementById("templateModal");
+        if (event.target == templateModal) {
+          closeTemplateModal();
+        }
+      };
+
+      // 初期ロード
+      document.addEventListener("DOMContentLoaded", () => {
+        fetchTasks();
+        fetchTemplates();
+      });
+    </script>
+  </body>
+</html>
